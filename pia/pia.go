@@ -102,16 +102,27 @@ func NewPIAClient(username, password, region string, verbose bool, portForwardin
 	return &piaClient, nil
 }
 
+// tokenURL is PIA's central token API (the same endpoint used by PIA's
+// manual-connections scripts). Regional metadata servers no longer serve
+// /authv3/generateToken reliably, and their TLS certs are CN-only (no SAN),
+// which Go's TLS stack rejects.
+const tokenURL = "https://www.privateinternetaccess.com/api/client/v2/token"
+
 // GetToken
 func (p *PIAClient) GetToken() (string, error) {
-	server := p.getMetadataServerForRegion()
+	client := &http.Client{Timeout: 30 * time.Second}
 
-	url := fmt.Sprintf("https://%v/authv3/generateToken", server.Cn)
-
-	// Send request
-	resp, err := p.executePIARequest(server, url, "")
+	resp, err := client.PostForm(tokenURL, url.Values{
+		"username": {p.username},
+		"password": {p.password},
+	})
 	if err != nil {
 		return "", errors.Wrap(err, "error executing request")
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("token request failed: %s", resp.Status)
 	}
 
 	// Parse response
@@ -119,13 +130,13 @@ func (p *PIAClient) GetToken() (string, error) {
 		Token string `json:"token"`
 	}
 
-	err = json.NewDecoder(resp.Body).Decode(&tokenResp)
+	err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&tokenResp)
 	if err != nil {
 		return "", errors.Wrap(err, "error decoding token response")
 	}
 
 	if p.verbose {
-		log.Print("Got token: ", tokenResp.Token)
+		log.Print("Got token")
 	}
 
 	return tokenResp.Token, nil
